@@ -7,7 +7,7 @@
 <a id="english"></a>
 # English
 
-An emulator for the NEC PC-8801mkIISR using ESP32 and the **FabGL** library (Work in Progress). It supports VGA output, PS/2 keyboards, D88 disk images, the FDD sub-CPU, FM sound (YM2608 / OPNA, as on the PC-8801FA/MA) and a serial-connected external joystick.
+An emulator for the NEC PC-8801mkIISR using ESP32 and the **FabGL** library. It supports VGA output, PS/2 keyboards, D88 disk images, the FDD sub-CPU, FM sound (YM2608 / OPNA, as on the PC-8801FA/MA) and a serial-connected external joystick.
 
 ## 📝 Overview
 
@@ -19,10 +19,9 @@ An emulator for the NEC PC-8801mkIISR using ESP32 and the **FabGL** library (Wor
 - **Not emulated**: 15 kHz monitor mode, 640x400 monochrome (shown thinned to 200 lines), Sound Board II at A8h–ADh (the OPNA is at 44h–47h instead), stereo (the output is mono), joystick port, CMT / RS-232C / mouse, memory wait.
 - **Audio**: 32768 Hz (`SOUND_RATE` near the top of `PC88.ino`; 16384 = the FabGL default used before). FM, SSG, rhythm and ADPCM are mixed into the 8-bit DAC.
 
-> ⚠️ **Notice Regarding Development & Licenses**
+> ⚠️ **Notice Regarding Development**
 >
 > Most of the main source code is built and modified based on AI-generated code. Therefore, the developer does not completely grasp all internal logic and cannot answer detailed questions regarding source code specifications. Thank you for your understanding.
-> Please refer to the header comments at the beginning of the source code for license details and agree to them before use.
 
 ---
 
@@ -130,7 +129,7 @@ IN NO EVENT SHALL FABRIZIO DI VITTORIO OR THE DEVELOPER BE LIABLE FOR ANY DIRECT
 <a id="日本語"></a>
 # 日本語
 
-ESP32 と **FabGL** ライブラリを使った NEC PC-8801mkIISR のエミュレータです（開発中）。VGA 出力、PS/2 キーボード、D88 ディスクイメージ、FDD のサブ CPU、FM 音源（YM2608 / OPNA。PC-8801FA/MA と同じ）、シリアル接続の外部ジョイスティックに対応しています。
+ESP32 と **FabGL** ライブラリを使った NEC PC-8801mkIISR のエミュレータです。VGA 出力、PS/2 キーボード、D88 ディスクイメージ、FDD のサブ CPU、FM 音源（YM2608 / OPNA。PC-8801FA/MA と同じ）、シリアル接続の外部ジョイスティックに対応しています。
 
 ## 📝 概要
 
@@ -142,10 +141,9 @@ ESP32 と **FabGL** ライブラリを使った NEC PC-8801mkIISR のエミュ�
 - **再現していないもの**: 15kHz モニタ、640×400 白黒（200 ラインに間引いて表示）、A8h〜ADh のサウンドボード II（OPNA は 44h〜47h）、ステレオ（出力はモノラル）、ジョイスティック端子、CMT・RS-232C・マウス、メモリウェイト。
 - **サウンド**: 32768Hz（`PC88.ino` の先頭近くの `SOUND_RATE`。16384 にすると以前の FabGL の標準と同じ）。FM・SSG・リズム・ADPCM を混ぜて 8bit DAC に出力します。
 
-> ⚠️ **開発・ライセンスに関するご注意**
+> ⚠️ **開発に関するご注意**
 >
 > メインソースコードの大部分は AI 生成コードをベースに構築・改変しているため、開発者もすべてのロジックを完全に把握しているわけではありません。そのため、ソースコードの詳細な仕様や内部ロジックに関する質問にはお答えできかねます。あらかじめご了承ください。
-> ライセンスの詳細な条件はソースコード冒頭のヘッダコメントを参照し、同意の上でご利用ください。
 
 ---
 

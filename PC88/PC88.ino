@@ -1,5 +1,5 @@
 /* ============================================================================
- *  NEC PC-8801mkIISR Emulator for ESP32 (TTGO VGA32) — 作成中
+ *  NEC PC-8801mkIISR Emulator for ESP32 (TTGO VGA32)
  *  --- MSX2 / X1 エミュレータと同じ作り(FabGL、このシリーズの Z80 コア z80core) ---
  *
  *  【必要なファイル(SD カード /PC88/)】
