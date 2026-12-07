@@ -27,7 +27,7 @@ The Z80 core (z80core) is under the **MIT License**; FabGL follows its own licen
 
 - **Board Manager**: ESP32 by Espressif Systems (**v2.0.5 Recommended**). **Library**: FabGL v1.0.9. **Board**: `ESP32 Dev Module` (TTGO VGA32).
 - **PSRAM** (ON = `"Enabled"`, OFF = `"Disabled"`): With PSRAM ON, a software workaround for the chip errata is built in, and the speed drops by about 20%. With PSRAM OFF, the sketch enables PSRAM by itself without the workaround; this needs an ESP32 of chip revision 3 or later, so on other revisions a PSRAM OFF build does not start. In this project, turning PSRAM OFF makes 8MHz selectable in the boot menu, thanks to the extra speed.
-- **SD card pins** (near the top of the `.ino`): enable the block for your board (TTGO VGA32 = default, ORANGE ESPer, Switch Science FabGL board). On the FabGL board, add jumpers 16 → 35 and 17 → 2.
+- **SD card pins**: choose MISO / MOSI with the boot menu item `SD` (MISO 2 / MOSI 12 = TTGO VGA32 and similar boards, MISO 35 / MOSI 12 = ORANGE ESPer and similar, MISO 35 / MOSI 2 = Switch Science FabGL board and similar; SCLK 14 and CS 13 on all). The choice is kept in the ESP32 (NVS, shared by all machines) and used from the next reset. If the SD card cannot be read, a pin selection screen appears (keyboard: Left/Right, Enter = save and restart). Until pins are chosen, the pins near the top of the `.ino` are used (TTGO VGA32). On the FabGL board, add jumpers 16 → 35 and 17 → 2.
 - **Display rate** (`PC88_VGA_HZ` near the top of `PC88.ino`): `55` (default) = 55.4 Hz; `56` for monitors that do not accept 55.4 Hz (about 1% faster).
 - **EmuLauncher** (optional): copy `emu_switch.h` and `partitions.csv` from the `EmuLauncher` folder into this sketch folder (see `EmuLauncher/README.md`).
 
@@ -51,7 +51,8 @@ The Z80 core (z80core) is under the **MIT License**; FabGL follows its own licen
 | Mode | N88-BASIC V2 / V1(S) / V1(H) / N-BASIC |
 | Clock | 4MHz / 8MHz (only in a PSRAM `"Disabled"` build) |
 | Joy B1〜B3 | Key pressed by joystick buttons 1–3 (Enter → press the key). Default SPACE / RETURN / ESC |
-| Next | Machine to start next (EmuLauncher only) |
+| SD | SD card pins: MISO / MOSI (Left/Right or Enter changes it; kept in the ESP32 and used from the next reset) |
+| Next | Machine to start next (EmuLauncher only): Left/Right = choose, Enter = decide (written to the SD card, shown as "(NEXT AFTER RESET)") |
 | Run | Start |
 
 The 1P controller also works in the menus (Up/Down, Left/Right = page, button 1 = Enter, button 2 = ESC).
@@ -107,7 +108,7 @@ Z80 コア（z80core）は **MIT ライセンス**、FabGL はそのライセン
 
 - **ボードマネージャ**: ESP32 by Espressif Systems（**v2.0.5 推奨**）。**ライブラリ**: FabGL v1.0.9。**ボード**: `ESP32 Dev Module`（TTGO VGA32）。
 - **PSRAM**（ON = `"Enabled"`、OFF = `"Disabled"`）: PSRAMをONにするとソフトでのエラッタ対策が入り、20%程度速度が低下します。PSRAMをOFFにするとソフトでPSRAMを有効にし、エラッタ対策は入りません。但し、ESP32のリビジョンが3以降でないと不具合が発生するため、それ以外のリビジョンでは起動しなくしてあります。本プロジェクトではPSRAMをOFFにすると、高速化の恩恵として8MHzが選択できるようになります。
-- **SD カードのピン**（`.ino` の先頭近く）: 使うボード（TTGO VGA32 = 既定、ORANGE ESPer、スイッチサイエンスの FabGL 開発ボード）のブロックを有効にしてください。FabGL 開発ボードでは 16 → 35、17 → 2 にジャンパしてください。
+- **SD カードのピン**: 起動メニューの「SD」で MISO / MOSI のピン番号を選びます（MISO 2・MOSI 12 = TTGO VGA32 など、MISO 35・MOSI 12 = ORANGE ESPer など、MISO 35・MOSI 2 = スイッチサイエンスの FabGL 開発ボードなど。SCLK 14・CS 13 は共通）。ESP32 の中（NVS。全機種共通）に保存し、次のリセットから使います。SD カードが読めないときはピンを選ぶ画面が出ます（キーボードの ←→、Enter = 保存して再起動）。選ぶまでは `.ino` の先頭近くのピン（TTGO VGA32）を使います。FabGL 開発ボードでは 16 → 35、17 → 2 にジャンパしてください。
 - **画面の周波数**（`PC88.ino` の先頭近くの `PC88_VGA_HZ`）: `55`（既定）= 55.4Hz。55.4Hz が映らないモニタは `56`（ソフトが約 1% 速くなる）。
 - **EmuLauncher**（使うときだけ）: `EmuLauncher` のフォルダの `emu_switch.h` と `partitions.csv` を、このスケッチのフォルダにコピーします（`EmuLauncher/README.md`）。
 
@@ -131,7 +132,8 @@ Z80 コア（z80core）は **MIT ライセンス**、FabGL はそのライセン
 | Mode | N88-BASIC V2 / V1(S) / V1(H) / N-BASIC |
 | Clock | 4MHz / 8MHz（PSRAM `"Disabled"` で組み立てたときだけ） |
 | Joy B1〜B3 | ジョイスティックのボタン 1〜3 で押すキー（Enter のあとキーを押す）。既定は SPACE / RETURN / ESC |
-| Next | 次に起動する機種（EmuLauncher を使うときだけ） |
+| SD | SD カードのピン: MISO / MOSI（←→ か Enter で変える。ESP32 に保存して次のリセットから使う） |
+| Next | 次に起動する機種（EmuLauncher を使うときだけ）: ←→ で選び、Enter で決める（このとき SD カードに書き、「(NEXT AFTER RESET)」と出る） |
 | Run | 起動 |
 
 メニューは 1P のコントローラでも操作できます（↑↓、←→ = 1画面送り、ボタン 1 = Enter、ボタン 2 = ESC）。

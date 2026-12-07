@@ -36,6 +36,7 @@
 #define EMU_SWITCH 0
 #endif
 #include <fabgl.h>
+#include "emu_settings.h"
 #include <vector>
 #include <algorithm>
 #include "soc/rtc_wdt.h"
@@ -789,7 +790,7 @@ static void driveDisk(int d, String &file, int &image) {
 
 static const char *modeName[4] = { "N88-BASIC V2", "N88-BASIC V1 (S)", "N88-BASIC V1 (H)", "N-BASIC" };
 
-static char menuShown[11][100];
+static char menuShown[12][100];
 static bool menuValid = false;
 #if EMU_SWITCH
 static int emuNext = -1;
@@ -807,7 +808,7 @@ static void bootMenuDraw(int cursor, const char *msg, int capture = -1) {
     memset(menuShown, 0, sizeof(menuShown));
     menuValid = true;
   }
-  for (int i = 0; i < 9; i++) {
+  for (int i = 0; i < 10; i++) {
     char line[96];
     switch (i) {
       case 0: case 1: {
@@ -828,7 +829,8 @@ static void bootMenuDraw(int cursor, const char *msg, int capture = -1) {
 #if EMU_SWITCH
       case 7: { char m[48]; emuNextLabel(emuNext, "PC88", m, sizeof(m)); snprintf(line, sizeof(line), "Next  : %s", m); break; }
 #endif
-      case 8: snprintf(line, sizeof(line), "Run"); break;
+      case 8: { char m[48]; emuSdLabel(m, sizeof(m)); snprintf(line, sizeof(line), "SD    : %s", m); break; }
+      case 9: snprintf(line, sizeof(line), "Run"); break;
       default: continue;
     }
     bool sel = (i == cursor);
@@ -843,11 +845,15 @@ static void bootMenuDraw(int cursor, const char *msg, int capture = -1) {
     canvas->drawText(X0, y, line);
   }
   const char *help = capture >= 0 ? "PRESS THE KEY FOR THIS JOYSTICK BUTTON (F6-F12: CANCEL)"
+                  : cursor == 8 ? "LEFT/RIGHT/ENTER: CHANGE   (SAVED IN ESP32, USED AFTER RESET)"
+#if EMU_SWITCH
+                  : cursor == 7 ? "LEFT/RIGHT: SELECT   ENTER: DECIDE (WRITTEN TO SD)"
+#endif
                                   : "UP/DOWN: SELECT   ENTER: CHANGE / RUN   (JOY: 8/2/4/6 = UP/DN/LT/RT)";
   const char *texts[2] = { help, msg ? msg : "" };
   for (int k = 0; k < 2; k++) {
-    if (strcmp(texts[k], menuShown[9 + k]) == 0) continue;
-    snprintf(menuShown[9 + k], sizeof(menuShown[0]), "%s", texts[k]);
+    if (strcmp(texts[k], menuShown[10 + k]) == 0) continue;
+    snprintf(menuShown[10 + k], sizeof(menuShown[0]), "%s", texts[k]);
     int y = k ? 200 - 20 : 200 - 34;
     canvas->setBrushColor(fabgl::Color::Blue);
     canvas->fillRectangle(X0 - 4, y - 1, 639, y + 8);
@@ -866,7 +872,7 @@ static void bootMenu() {
 #if EMU_SWITCH
                         7,
 #endif
-                        8 };
+                        8, 9 };
   const int NITEMS = sizeof(items) / sizeof(items[0]);
   int pos = 0, capture = -1;
   const char *msg = nullptr;
@@ -896,6 +902,13 @@ static void bootMenu() {
         if (sc == 0x75 && isE0) { pos = (pos + NITEMS - 1) % NITEMS; redraw = true; }
         else if (sc == 0x72 && isE0) { pos = (pos + 1) % NITEMS; redraw = true; }
         else if (sc == 0x5A && items[pos] >= 4 && items[pos] <= 6) { capture = items[pos]; redraw = true; }
+        else if (items[pos] == 8 && (sc == 0x6B || sc == 0x7D)) { emuSdStep(-1); redraw = true; }
+        else if (items[pos] == 8 && (sc == 0x74 || sc == 0x7A || sc == 0x5A)) { emuSdStep(1); redraw = true; }
+#if EMU_SWITCH
+        else if (items[pos] == 7 && (sc == 0x6B || sc == 0x7D)) { emuNext = emuNextStep(emuNext, -1, "PC88"); redraw = true; }
+        else if (items[pos] == 7 && (sc == 0x74 || sc == 0x7A)) { emuNext = emuNextStep(emuNext, 1, "PC88"); redraw = true; }
+        else if (sc == 0x5A && items[pos] == 7) { msg = emuNextCommit(emuNext) ? nullptr : "NEXT.TXT WRITE ERROR"; redraw = true; }
+#endif
         else if (sc == 0x5A) {
           int it = items[pos];
           msg = nullptr;
@@ -912,10 +925,6 @@ static void bootMenu() {
             config.mode = (Pc88BasicMode)((config.mode + 1) % 4);
           } else if (it == 3) {
             config.cpu8MHz = !config.cpu8MHz;
-#if EMU_SWITCH
-          } else if (it == 7) {
-            emuNext = emuNextCycle(emuNext, "PC88");
-#endif
           } else {
             bootMenuDraw(it, "LOADING...");
             for (int d = 0; d < NUM_DRIVES && !msg; d++)
@@ -1312,8 +1321,10 @@ void setup() {
   soundGenerator.setVolume(100);
   soundGenerator.play(true);
 
-  SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
-  bool sdOK = SD.begin(SD_CS, SPI);
+  emuSdLoad(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
+  SPI.begin(emuSd.sclk, emuSd.miso, emuSd.mosi, emuSd.cs);
+  bool sdOK = SD.begin(emuSd.cs, SPI);
+  if (!sdOK) emuSdFailCanvas(canvas, PS2Controller.keyboard(), 640);
   if (sdOK) {
 #if EMU_SWITCH
     emuSwitchCheck("PC88");
