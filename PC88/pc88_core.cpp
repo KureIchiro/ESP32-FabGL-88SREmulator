@@ -5,113 +5,164 @@
 #pragma GCC optimize("O3")
 #endif
 #include "pc88_internal.h"
+#include "z80core.h"
 #include <string.h>
 
 Pc88State pc88;
 volatile uint8_t pc88_key[16];
-
-extern "C" {
-  uint8_t *pc88_rd_map[64];
-  uint8_t *pc88_wr_map[64];
-  uint8_t RdZ80Slow(uint16_t a);
-  void    WrZ80Slow(uint16_t a, uint8_t v);
-}
+z80_t cpu;
+#ifndef ARDUINO
+int pc88_line_now;
+#endif
+static PC88_DRAM int lineCycles = PC88_CYCLES_PER_LINE;
 static uint8_t romFF[0x400];
 
-static inline uint8_t *ramPtr(uint32_t a) { return pc88.mem.ram_page[(a >> 14) & 3] + (a & 0x3FFF); }
+static inline uint8_t *ramPtr(uint32_t a) { return pc88.mem.ram[(a >> 12) & 15] + (a & 0xFFF); }
 
-static inline uint8_t *mainC000(uint32_t a) {
-  if (a >= 0xF000 && pc88.highSpeed && !(pc88.p32 & 0x10)) return pc88.mem.tvram + (a & 0xFFF);
-  return ramPtr(a);
+static inline void mapTouched(unsigned a, unsigned b) {
+  uint32_t *h = (uint32_t *)(void *)cpu.code_hi;
+  for (unsigned i = a >> 2; i < b >> 2; i++) h[i] = 0;
+  if ((unsigned)(cpu.code_at - a) < b - a) cpu.map_changed = 1;
+}
+static inline void mapCut(unsigned p, bool on) {
+  const uint8_t m = (uint8_t)(1u << (p & 7));
+  if (on) cpu.cut[p >> 3] |= m; else cpu.cut[p >> 3] &= (uint8_t)~m;
+}
+static inline void mapRd4(unsigned p, intptr_t v) { intptr_t *t = &cpu.rd[p]; t[0] = v; t[1] = v; t[2] = v; t[3] = v; }
+static inline void mapWr4(unsigned p, intptr_t v) { intptr_t *t = &cpu.wr[p]; t[0] = v; t[1] = v; t[2] = v; t[3] = v; }
+static inline intptr_t ramMap(unsigned p) { return PC88_MAP_MEM(p, pc88.mem.ram[p >> 2]); }
+
+static PC88_DRAM uint8_t mapLow = 0xFF, mapExt = 0xFF, mapHigh = 0xFF;
+static PC88_DRAM int     mapWin = -1;
+
+static inline intptr_t romMap(uint8_t which, unsigned p) { (void)p; return PC88_MAP_MEM(0, which == 1 ? pc88.mem.n80rom : pc88.mem.n88rom); }
+static void updateLow() {
+  Pc88State &s = pc88;
+  const uint8_t low = (s.p31 & 0x02) ? 0 : (s.p31 & 0x04) ? 1 : 2;
+  if (low != mapLow) {
+    mapLow = low;
+    for (unsigned p = 0; p < 24; p += 4) mapRd4(p, low == 0 ? ramMap(p) : romMap(low, p));
+    if (low == 1 && !s.mem.n80rom) for (unsigned p = 0; p < 24; p++) cpu.rd[p] = PC88_MAP_MEM(p, romFF);
+    mapCut(24, low == 2);
+    mapTouched(0, 32);
+  }
+  const uint8_t ext = low < 2 ? low : (s.p71 & 1) ? 2 : (uint8_t)(4 + (s.p32 & 3));
+  if (ext != mapExt) {
+    mapExt = ext;
+    uint8_t *e = ext >= 4 ? s.mem.n88ext[ext - 4] : nullptr;
+    if ((ext == 1 && !s.mem.n80rom) || (ext >= 4 && !e)) for (unsigned p = 24; p < 32; p++) cpu.rd[p] = PC88_MAP_MEM(p, romFF);
+    else for (unsigned p = 24; p < 32; p += 4) mapRd4(p, ext == 0 ? ramMap(p) : ext < 4 ? romMap(ext, p) : PC88_MAP_MEM(24, e));
+    mapTouched(24, 32);
+  }
 }
 
-static void updateMap() {
+static uint8_t PC88_FAST winRead(uint32_t a) { return *ramPtr((((uint32_t)pc88.p70 << 8) + (a & 0x3FF)) & 0xFFFF); }
+static void    PC88_FAST winWrite(uint32_t a, uint32_t v) { *ramPtr((((uint32_t)pc88.p70 << 8) + (a & 0x3FF)) & 0xFFFF) = (uint8_t)v; }
+static void PC88_FAST updateWindow() {
   Pc88State &s = pc88;
-  for (int p = 0; p < 32; p++) {
-    uint32_t a = (uint32_t)p << 10;
-    uint8_t *rd;
-    if (s.p31 & 0x02) rd = ramPtr(a);
-    else if (s.p31 & 0x04) rd = s.mem.n80rom ? s.mem.n80rom + a : romFF;
-    else if (a >= 0x6000 && !(s.p71 & 1)) {
-      uint8_t *e = s.mem.n88ext[s.p32 & 3];
-      rd = e ? e + (a & 0x1FFF) : romFF;
-    } else rd = s.mem.n88rom + a;
-    pc88_rd_map[p] = rd;
-    pc88_wr_map[p] = ramPtr(a);
-  }
-  if (s.p31 & 0x06) {
-    pc88_rd_map[32] = pc88_wr_map[32] = ramPtr(0x8000);
+  const int win = (s.p31 & 0x06) ? 0x180 : s.p70;
+  if (win == mapWin) return;
+  if ((win ^ mapWin) & 0x100) {
+    mapCut(33, win < 0x100);
+    mapTouched(32, 48);
   } else {
-    uint32_t wa = (uint32_t)s.p70 << 8;
-    uint8_t *w = (wa & 0x3FF) ? nullptr : ramPtr(wa);
-    pc88_rd_map[32] = pc88_wr_map[32] = w;
+    cpu.code_hi[32] = 0;
+    if (cpu.code_at == 32) cpu.map_changed = 1;
   }
-  for (int p = 33; p < 48; p++) pc88_rd_map[p] = pc88_wr_map[p] = ramPtr((uint32_t)p << 10);
-  if (s.p32 & 0x40) s.vramSel = 3;
-  for (int p = 48; p < 64; p++) {
-    uint32_t a = (uint32_t)p << 10;
-    if ((s.p32 & 0x40) && (s.p35 & 0x80)) {
-      pc88_rd_map[p] = pc88_wr_map[p] = nullptr;
-    } else if (s.vramSel < 3) {
-      pc88_rd_map[p] = s.mem.gvram[s.vramSel] + (a & 0x3FFF);
-      pc88_wr_map[p] = nullptr;
-    } else {
-      pc88_rd_map[p] = pc88_wr_map[p] = mainC000(a);
+  mapWin = win;
+  const uint32_t a = (uint32_t)(win & 0xFF) << 8, e = (a + 0x3FF) & 0xFFFF;
+  if (ramPtr(e) == ramPtr(a) + 0x3FF) cpu.rd[32] = cpu.wr[32] = PC88_MAP_MEM(32, ramPtr(a));
+  else { cpu.rd[32] = PC88_MAP_FN(winRead); cpu.wr[32] = PC88_MAP_FN(winWrite); }
+}
+
+PC88_DRAM uint32_t pc88_gv_bits[0x4000 / 4 / 32];
+static PC88_DRAM struct {
+  uint32_t *mem;
+  uint32_t latch;
+  uint32_t k1, k3;
+  uint32_t inv;
+  uint32_t plane;
+} gv;
+static inline void gvPut(uint32_t off, uint32_t old, uint32_t w) {
+  if (w == old) return;
+  gv.mem[off] = w;
+  pc88_gv_bits[off >> 7] |= 1u << ((off >> 2) & 31);
+}
+static uint8_t PC88_FAST gvAluRead(uint32_t a) {
+  const uint32_t w = gv.mem[a & 0x3FFF], x = w ^ gv.inv;
+  gv.latch = w;
+  return (uint8_t)(x & (x >> 8) & (x >> 16));
+}
+static void PC88_FAST gvAluWrite(uint32_t a, uint32_t v) {
+  const uint32_t off = a & 0x3FFF, w = gv.mem[off], d = v * 0x010101u;
+  gvPut(off, w, (w | (d & gv.k1)) ^ (d & gv.k3));
+}
+static void PC88_FAST gvAluWrite1(uint32_t a, uint32_t v) {
+  const uint32_t off = a & 0x3FFF;
+  gvPut(off, gv.mem[off], gv.latch);
+}
+static void PC88_FAST gvAluWrite2(uint32_t a, uint32_t v) {
+  const uint32_t off = a & 0x3FFF, w = gv.mem[off];
+  gvPut(off, w, (w & 0xFFFF00) | ((gv.latch >> 8) & 0xFF));
+}
+static void PC88_FAST gvAluWrite3(uint32_t a, uint32_t v) {
+  const uint32_t off = a & 0x3FFF, w = gv.mem[off];
+  gvPut(off, w, (w & 0xFF00FF) | ((gv.latch & 0xFF) << 8));
+}
+static uint8_t PC88_FAST gvPlaneRead(uint32_t a) { return ((const uint8_t *)&gv.mem[a & 0x3FFF])[gv.plane]; }
+static void PC88_FAST gvPlaneWrite(uint32_t a, uint32_t v) {
+  const uint32_t off = a & 0x3FFF;
+  uint8_t *p = (uint8_t *)&gv.mem[off] + gv.plane;
+  if (*p == v) return;
+  *p = (uint8_t)v;
+  pc88_gv_bits[off >> 7] |= 1u << ((off >> 2) & 31);
+}
+static void PC88_FAST aluOpChanged() {
+  uint32_t k1 = 0, k3 = 0;
+  for (int i = 0; i < 3; i++) {
+    const uint32_t op = (pc88.p34 >> i) & 0x11, ff = 0xFFu << (8 * i);
+    if (!(op & 0x10)) k1 |= ff;
+    if (op == 0x00 || op == 0x10) k3 |= ff;
+  }
+  gv.k1 = k1; gv.k3 = k3;
+}
+
+static void PC88_FAST updateHigh() {
+  Pc88State &s = pc88;
+  uint8_t m;
+  if (s.p32 & 0x40) {
+    s.vramSel = 3;
+    m = (s.p35 & 0x80) ? (uint8_t)(8 + ((s.p35 >> 4) & 3)) : 3;
+  } else m = (uint8_t)s.vramSel;
+  if (m == 3 && s.highSpeed && !(s.p32 & 0x10)) m = 4;
+  if (m == mapHigh) return;
+  mapHigh = m;
+  if (m == 3 || m == 4) {
+    for (unsigned p = 48; p < 64; p += 4) {
+      const intptr_t v = m == 4 && p == 60 ? PC88_MAP_MEM(60, s.mem.tvram) : ramMap(p);
+      mapRd4(p, v); mapWr4(p, v);
     }
+  } else {
+    intptr_t r, w;
+    if (m < 3) { gv.plane = m; r = PC88_MAP_FN(gvPlaneRead); w = PC88_MAP_FN(gvPlaneWrite); }
+    else {
+      r = PC88_MAP_FN(gvAluRead);
+      w = m == 8 ? PC88_MAP_FN(gvAluWrite) : m == 9 ? PC88_MAP_FN(gvAluWrite1) : m == 10 ? PC88_MAP_FN(gvAluWrite2) : PC88_MAP_FN(gvAluWrite3);
+    }
+    for (unsigned p = 48; p < 64; p += 4) { mapRd4(p, r); mapWr4(p, w); }
   }
+  mapTouched(48, 64);
 }
 
-static uint8_t aluRead(uint16_t off) {
-  Pc88State &s = pc88;
-  for (int i = 0; i < 3; i++) s.aluLatch[i] = s.mem.gvram[i][off];
-  uint8_t b = s.aluLatch[0], r = s.aluLatch[1], g = s.aluLatch[2];
-  if (!(s.p35 & 1)) b = ~b;
-  if (!(s.p35 & 2)) r = ~r;
-  if (!(s.p35 & 4)) g = ~g;
-  return b & r & g;
-}
-static void aluWrite(uint16_t off, uint8_t d) {
-  Pc88State &s = pc88;
-  switch (s.p35 & 0x30) {
-    case 0x00:
-      for (int i = 0; i < 3; i++)
-        switch ((s.p34 >> i) & 0x11) {
-          case 0x00: s.mem.gvram[i][off] &= (uint8_t)~d; break;
-          case 0x01: s.mem.gvram[i][off] |= d; break;
-          case 0x10: s.mem.gvram[i][off] ^= d; break;
-          default: break;
-        }
-      break;
-    case 0x10: for (int i = 0; i < 3; i++) s.mem.gvram[i][off] = s.aluLatch[i]; break;
-    case 0x20: s.mem.gvram[0][off] = s.aluLatch[1]; break;
-    case 0x30: s.mem.gvram[1][off] = s.aluLatch[0]; break;
-  }
+static void mapInit() {
+  mapLow = mapExt = mapHigh = 0xFF; mapWin = 0x200;
+  mapCut(32, true); mapCut(33, true); mapCut(48, true);
+  for (unsigned p = 0; p < 48; p += 4) { mapWr4(p, ramMap(p)); if (p >= 32) mapRd4(p, ramMap(p)); }
+  updateLow(); updateWindow(); updateHigh();
+  mapTouched(0, 64);
 }
 
-extern "C" uint8_t PC88_FAST RdZ80Slow(uint16_t a) {
-  if (a >= 0xC000) {
-    Pc88State &s = pc88;
-    if ((s.p32 & 0x40) && (s.p35 & 0x80)) return aluRead(a & 0x3FFF);
-    return s.vramSel < 3 ? s.mem.gvram[s.vramSel][a & 0x3FFF] : *mainC000(a);
-  }
-  uint32_t wa = (((uint32_t)pc88.p70 << 8) + (a & 0x3FF)) & 0xFFFF;
-  return *ramPtr(wa);
-}
-extern "C" void PC88_FAST WrZ80Slow(uint16_t a, uint8_t v) {
-  if (a >= 0xC000) {
-    Pc88State &s = pc88;
-    uint16_t off = a & 0x3FFF;
-    if ((s.p32 & 0x40) && (s.p35 & 0x80)) aluWrite(off, v);
-    else if (s.vramSel < 3) s.mem.gvram[s.vramSel][off] = v;
-    else { *mainC000(a) = v; return; }
-    pc88GvMark(off);
-    return;
-  }
-  uint32_t wa = (((uint32_t)pc88.p70 << 8) + (a & 0x3FF)) & 0xFFFF;
-  *ramPtr(wa) = v;
-}
-
-static bool levelEnabled(int l) {
+static inline bool levelEnabled(int l) {
   switch (l) {
     case 0: return (pc88.irqMaskE6 & 4) != 0;
     case 1: return (pc88.irqMaskE6 & 2) != 0;
@@ -120,7 +171,7 @@ static bool levelEnabled(int l) {
     default: return false;
   }
 }
-static void request(int l) { if (levelEnabled(l)) pc88.irqReq |= (uint8_t)(1 << l); }
+static inline void request(int l) { if (levelEnabled(l)) pc88.irqReq |= (uint8_t)(1 << l); }
 
 static inline uint8_t opnFlags(const Pc88State &s) {
   return (uint8_t)(((s.opnTimer.status & 3) | s.opnStatus) & s.opnStMask);
@@ -190,9 +241,8 @@ static void adpcmWrite(Pc88State &s, uint8_t r, uint8_t v) {
     default: break;
   }
 }
-static inline void adpcmLine(Pc88State &s) {
+static void __attribute__((noinline)) adpcmLine(Pc88State &s) {
   auto &a = s.adpcm;
-  if (!a.play) return;
   a.remain -= (int64_t)a.deltaN * PC88_CYCLES_PER_LINE;
   if (a.remain > 0) return;
   if (a.ctl1 & 0x10) { a.remain += adpcmLength(s); if (a.remain <= 0) a.remain = 1; a.memaddr = a.start; }
@@ -211,25 +261,25 @@ static void opnaReset(Pc88State &s) {
 }
 #endif
 
-bool pc88IrqPending() {
-  if (!pc88.canInt || !pc88.irqReq) return false;
-  for (int l = 0; l < pc88.levelLimit; l++) if (pc88.irqReq & (1 << l)) return true;
-  return false;
+int PC88_FAST pc88IrqTake(void) {
+  Pc88State &s = pc88;
+  const uint32_t r = s.irqReq & ((1u << s.levelLimit) - 1);
+  if (!r || !s.canInt) return -1;
+  int l = 0;
+  while (!((r >> l) & 1)) l++;
+  s.irqReq &= (uint8_t)~(1 << l);
+  s.canInt = false;
+  return l * 2;
 }
-uint8_t pc88IrqAck() {
-  for (int l = 0; l < pc88.levelLimit; l++)
-    if (pc88.irqReq & (1 << l)) {
-      pc88.irqReq &= (uint8_t)~(1 << l);
-      pc88.canInt = false;
-      return (uint8_t)(l * 2);
-    }
-  return 0;
-}
-extern "C" int PC88_FAST pc88IrqTake(void) { return pc88IrqPending() ? pc88IrqAck() : -1; }
 
 static struct { uint8_t cmd, din, mode; uint64_t sr; bool cdo, stb, clk; } cal;
 static struct { int year, mon, day, wday, hour, min, sec; } now = { 2026, 10, 9, 5, 12, 0, 0 };
 static uint32_t calFrames;
+static PC88_DRAM uint8_t in40;
+static void in40Update() {
+  const Pc88State &s = pc88;
+  in40 = (uint8_t)(0xC0 | (s.vrtc ? 0x20 : 0) | (cal.cdo ? 0x10 : 0) | (s.cfg.diskBoot && s.mem.diskrom ? 0 : 0x08) | 0x04);
+}
 static inline uint8_t bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 static inline int unbcd(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
 static void calTick() {
@@ -272,17 +322,14 @@ static void calClock() {
   cal.cdo = cal.sr & 1;
 }
 
-extern "C" uint8_t PC88_FAST pc88In(uint16_t port) {
+static uint8_t __attribute__((noinline)) inOther(uint8_t p) {
   Pc88State &s = pc88;
-  uint8_t p = (uint8_t)port;
-  if (p < 0x10) return p < 0x0C ? pc88_key[p] : 0xFF;
   switch (p) {
     case 0x20: case 0x22: case 0x24: case 0x26: case 0x28: case 0x2A: case 0x2C: case 0x2E: return 0x00;
     case 0x21: case 0x23: case 0x25: case 0x27: case 0x29: case 0x2B: case 0x2D: case 0x2F: return 0x85;
     case 0x30: return s.dip30;
     case 0x31: return s.dip31;
     case 0x32: return s.p32;
-    case 0x40: return (uint8_t)(0xC0 | (s.vrtc ? 0x20 : 0) | (cal.cdo ? 0x10 : 0) | (s.cfg.diskBoot && s.mem.diskrom ? 0 : 0x08) | 0x04);
 #if PC88_OPNA
     case 0x44: return (uint8_t)(opnFlags(s) & 3);
 #else
@@ -319,33 +366,37 @@ extern "C" uint8_t PC88_FAST pc88In(uint16_t port) {
     case 0xE9: return s.mem.kanji1 ? s.mem.kanji1[(uint32_t)s.kanjiAddr * 2] : 0xFF;
     case 0xEC: return s.mem.kanji2 ? s.mem.kanji2[(uint32_t)s.kanjiAddr * 2 + 1] : 0xFF;
     case 0xED: return s.mem.kanji2 ? s.mem.kanji2[(uint32_t)s.kanjiAddr * 2] : 0xFF;
-    case 0xFC: case 0xFD: case 0xFE: case 0xFF: return pc88PioRead(p);
     default: return 0xFF;
   }
 }
+uint8_t PC88_FAST pc88In(struct z80 *z, uint16_t port) {
+  const uint32_t p = port & 0xFF;
+  if (p >= 0xFC) return pc88PioRead((int)p);
+  if (p < 0x10) return p < 0x0C ? pc88_key[p] : 0xFF;
+  if (p == 0x40) return in40;
+  return inOther((uint8_t)p);
+}
 
-extern "C" void PC88_FAST pc88Out(uint16_t port, uint8_t v) {
+static void __attribute__((noinline)) outOther(uint8_t p, uint8_t v) {
   Pc88State &s = pc88;
-  uint8_t p = (uint8_t)port;
   switch (p) {
     case 0x10: cal.cmd = v & 7; cal.din = (v >> 3) & 1; break;
-    case 0x30: s.p30 = v; break;
-    case 0x31: s.p31 = v; updateMap(); break;
+    case 0x30: s.p30 = v; pc88_vid_flags |= PC88_VID_SET; break;
+    case 0x31: s.p31 = v; pc88_vid_flags |= PC88_VID_SET; updateLow(); updateWindow(); break;
     case 0x32: {
       uint8_t old = s.p32;
       s.p32 = v;
       if ((old ^ v) & 0x20) s.palDirty = true;
       if ((old & 0x80) && !(v & 0x80) && opnIrq(s)) request(4);
-      updateMap();
+      updateLow(); updateHigh();
       break;
     }
-    case 0x34: s.p34 = v; break;
-    case 0x35: s.p35 = v; if (v & 0x80) s.vramSel = 3; updateMap(); break;
     case 0x40: case 0x41: case 0x42: case 0x43: {
       uint8_t old = s.p40;
       s.p40 = v;
       if ((v & 0x02) && !(old & 0x02)) calStrobe();
       if ((v & 0x04) && !(old & 0x04)) calClock();
+      in40Update();
       if ((old ^ v) & 0xA0) pc88Speaker(v);
       break;
     }
@@ -374,7 +425,7 @@ extern "C" void PC88_FAST pc88Out(uint16_t port, uint8_t v) {
 #endif
     case 0x50: case 0x51: pc88CrtcWrite(p, v); break;
     case 0x52: s.p52 = v; s.bg[0] = (v & 0x10) ? 7 : 0; s.bg[1] = (v & 0x40) ? 7 : 0; s.bg[2] = (v & 0x20) ? 7 : 0; s.palDirty = true; break;
-    case 0x53: s.p53 = v; break;
+    case 0x53: s.p53 = v; pc88_vid_flags |= PC88_VID_SET; break;
     case 0x54: case 0x55: case 0x56: case 0x57: case 0x58: case 0x59: case 0x5A: case 0x5B: {
       int n = p - 0x54;
       if (!(s.p32 & 0x20)) {
@@ -387,13 +438,10 @@ extern "C" void PC88_FAST pc88Out(uint16_t port, uint8_t v) {
       s.palDirty = true;
       break;
     }
-    case 0x5C: case 0x5D: case 0x5E: case 0x5F: s.vramSel = p & 3; updateMap(); break;
     case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67: case 0x68:
       pc88DmacWrite(p, v);
       break;
-    case 0x70: s.p70 = v; updateMap(); break;
-    case 0x71: s.p71 = v; updateMap(); break;
-    case 0x78: s.p70++; updateMap(); break;
+    case 0x71: s.p71 = v; updateLow(); break;
     case 0xE4: s.levelLimit = (v & 8) ? 8 : (v & 7); s.canInt = true; break;
     case 0xE6:
       s.irqMaskE6 = v & 7;
@@ -401,46 +449,95 @@ extern "C" void PC88_FAST pc88Out(uint16_t port, uint8_t v) {
       break;
     case 0xE8: case 0xEC: s.kanjiAddr = (uint16_t)((s.kanjiAddr & 0xFF00) | v); break;
     case 0xE9: case 0xED: s.kanjiAddr = (uint16_t)((s.kanjiAddr & 0x00FF) | (v << 8)); break;
-    case 0xFC: case 0xFD: case 0xFE: case 0xFF: pc88PioWrite(p, v); break;
     default: break;
   }
 }
-
-uint32_t pc88ProfRender, pc88ProfDisk;
-#ifdef ARDUINO
-static inline uint32_t profClock() { uint32_t c; asm volatile("rsr %0, ccount" : "=a"(c)); return c; }
-#else
-static inline uint32_t profClock() { return 0; }
-#endif
-
-void PC88_FAST pc88Line(int line) {
+void PC88_FAST pc88Out(struct z80 *z, uint16_t port, uint8_t v) {
   Pc88State &s = pc88;
-  if (line == 0) { s.vrtc = false; pc88VideoFrameStart(); }
-  uint32_t t0 = profClock();
-  if (line < PC88_DISPLAY_LINES) pc88RenderLine(line);
-  uint32_t t1 = profClock();
-  pc88ProfRender += t1 - t0;
-  if (line == s.dispLines) { s.vrtc = true; request(1); s.frame++; calTick(); }
-  s.rtcAcc += PC88_CYCLES_PER_LINE;
-  while (s.rtcAcc >= 6656) { s.rtcAcc -= 6656; request(2); }
-  ym2203TimerAdvance(s.opnTimer, 1290);
-#if PC88_OPNA
-  adpcmLine(s);
+  const uint32_t p = port & 0xFF;
+  if (p >= 0xFC) { pc88PioWrite((int)p, v); return; }
+  if (p - 0x5C < 4) { s.vramSel = (int)(p & 3); updateHigh(); return; }
+  if (p == 0x34) { s.p34 = v; aluOpChanged(); return; }
+  if (p == 0x35) {
+    s.p35 = v;
+    gv.inv = ((v & 1) ? 0 : 0x0000FFu) | ((v & 2) ? 0 : 0x00FF00u) | ((v & 4) ? 0 : 0xFF0000u);
+    if (v & 0x80) s.vramSel = 3;
+    updateHigh();
+    return;
+  }
+  if (p == 0x70 || p == 0x78) { s.p70 = p == 0x70 ? v : (uint8_t)(s.p70 + 1); updateWindow(); return; }
+  outOther((uint8_t)p, v);
+}
+
+int PC88_FAST pc88LineCycle() {
+  int c = lineCycles - cpu.icount;
+  if (lineCycles != PC88_CYCLES_PER_LINE) c = c * PC88_CYCLES_PER_LINE / lineCycles;
+  return c < 0 ? 0 : c >= PC88_CYCLES_PER_LINE ? PC88_CYCLES_PER_LINE - 1 : c;
+}
+
+static void __attribute__((noinline)) displayEnd() {
+  Pc88State &s = pc88;
+  s.vrtc = true;
+  request(1);
+  s.frame++;
+  calTick();
+  in40Update();
+}
+static void __attribute__((noinline)) displayStart() {
+  pc88.vrtc = false;
+  in40Update();
+  pc88VideoFrameStart();
+}
+
+static inline void opnTimerLine(Ym2203Timer &t) {
+  if (!(t.ctrl & 3)) return;
+  const uint32_t step = (uint32_t)((uint64_t)1290 * PC88_CPU_CLOCK / 16000000u), rest = (uint32_t)((uint64_t)1290 * PC88_CPU_CLOCK % 16000000u);
+  uint32_t f = t.frac + rest;
+  int32_t clocks = (int32_t)step;
+  if (f >= 16000000u) { f -= 16000000u; clocks++; }
+  t.frac = f;
+  if (t.ctrl & 1) { t.cntA -= clocks; if (t.cntA <= 0) ym2203TimerOver(t, 1); }
+  if (t.ctrl & 2) { t.cntB -= clocks; if (t.cntB <= 0) ym2203TimerOver(t, 2); }
+}
+
+void PC88_FAST pc88RunFrame(volatile uint32_t *sndClock, volatile bool *shown) {
+  Pc88State &s = pc88;
+  for (int line = 0; line < PC88_LINES_PER_FRAME; line++) {
+#ifndef ARDUINO
+    pc88_line_now = line;
 #endif
-  if (opnIrq(s)) request(4);
-  uint32_t t2 = profClock();
-  pc88DiskLine();
-  pc88ProfDisk += profClock() - t2;
+    z80core_run(&cpu, lineCycles);
+    if (line == 0) displayStart();
+    if (line < PC88_DISPLAY_LINES) pc88RenderLine(line);
+    if (line == s.dispLines) displayEnd();
+    s.rtcAcc += PC88_CYCLES_PER_LINE;
+    if (s.rtcAcc >= 6656) { s.rtcAcc -= 6656; request(2); }
+    opnTimerLine(s.opnTimer);
+#if PC88_OPNA
+    if (s.adpcm.play) adpcmLine(s);
+#endif
+    if (opnIrq(s)) request(4);
+    pc88DiskLine();
+    *sndClock += PC88_CYCLES_PER_LINE;
+    if (line == PC88_DISPLAY_LINES) *shown = true;
+    if (cpu.iff1) { const int v = pc88IrqTake(); if (v >= 0) z80core_int(&cpu, (uint8_t)v); }
+  }
 }
 
 void pc88Init(const Pc88Memory &mem, const Pc88Config &cfg) {
   pc88.mem = mem;
   pc88.cfg = cfg;
   memset(romFF, 0xFF, sizeof(romFF));
+  z80core_init(&cpu);
+  cpu.in = pc88In;
+  cpu.out = pc88Out;
+  cpu.ei_irq = 1;
+  lineCycles = cfg.cpu8MHz ? PC88_CYCLES_8MHZ : PC88_CYCLES_PER_LINE;
   for (uint32_t a = 0; a < 0x10000; a++) *ramPtr(a) = (a & 0x40) ? 0xFF : 0x00;
   *ramPtr(0xFFFF) = 0x00;
   *ramPtr(0xFF33) = 0x00;
-  for (int i = 0; i < 3; i++) memset(mem.gvram[i], 0, 0x4000);
+  memset(mem.gvram, 0, 0x4000 * 4);
+  gv.mem = mem.gvram;
   memset(mem.tvram, 0, 0x1000);
   pc88DiskInit();
   pc88Reset();
@@ -480,7 +577,10 @@ void pc88Reset() {
 #endif
   memset(&cal, 0, sizeof(cal));
   for (int i = 0; i < 16; i++) pc88_key[i] = 0xFF;
-  updateMap();
+  aluOpChanged();
+  gv.inv = 0xFFFFFF;
+  mapInit();
+  in40Update();
   pc88VideoReset();
   pc88DiskReset();
 }

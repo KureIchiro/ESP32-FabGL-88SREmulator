@@ -15,7 +15,8 @@
  *  【操作】(MSX / MSX2 版と同じ)
  *   F12 一時停止 / Shift+F12 リセット(ESP32 ごと再起動して起動メニューから)
  *   一時停止中に F10 / F11 でドライブ1 / 2 のディスクを入れ替え、Shift+F10 / F11 で SD へ書き戻し
- *   起動メニューの Clock で本体の Z80 を 4MHz / 8MHz にする(PSRAM の回避策なしで組み立てたときだけ。下の PC88_CLOCK_SWITCH)
+ *   起動メニューの Clock で本体の Z80 を 4MHz / 8MHz にする(実機は FH 以降の、起動前に切り替えるスイッチ。ソフトは
+ *   ポート 6Eh で読み、8MHz なら背景を増やすものなどがある)
  *
  *  【ジョイスティック】(いつも有効)1P の方向 = テンキー 8 / 2 / 4 / 6、ボタン1〜3 = 起動メニューの
  *   Joy B1〜B3 で決めたキー(Enter で反転 → 次に押したキーを割り当て。/PC88/JOYKEY.CFG に保存)。
@@ -77,13 +78,6 @@
 
 #define SOUND_RATE 32768
 
-#define CPU_CYCLES_PER_LINE PC88_CYCLES_PER_LINE
-#if !defined(BOARD_HAS_PSRAM) || defined(EMU_PSRAM_NO_ERRATA_FIX)
-#define PC88_CLOCK_SWITCH 1
-#else
-#define PC88_CLOCK_SWITCH 0
-#endif
-
 #define PC88_VGA_HZ 55
 #if PC88_VGA_HZ == 55
 #define PC88_VGA_VTOTAL 284
@@ -106,23 +100,6 @@ static const int D88_MAX_IMAGES = 16;
 
 struct Pc88KeyMap { uint8_t ps2; bool ext; uint8_t row, bit; };
 #include "pc88_keymap.h"
-
-extern "C" {
-  extern z80_t cpu;
-  uint8_t InZ80(uint16_t Port);
-  void OutZ80(uint16_t Port, uint8_t Value);
-}
-z80_t cpu;
-uint8_t IRAM_ATTR InZ80(uint16_t Port) { return pc88In(Port); }
-void IRAM_ATTR OutZ80(uint16_t Port, uint8_t Value) { pc88Out(Port, Value); }
-
-static int cpuLineCycles = CPU_CYCLES_PER_LINE;
-
-int pc88LineCycle() {
-  int c = cpuLineCycles - cpu.icount;
-  if (cpuLineCycles != CPU_CYCLES_PER_LINE) c = c * CPU_CYCLES_PER_LINE / cpuLineCycles;
-  return c < 0 ? 0 : c >= CPU_CYCLES_PER_LINE ? CPU_CYCLES_PER_LINE - 1 : c;
-}
 
 fabgl::VGAController DisplayController;
 fabgl::Canvas *canvas;
@@ -819,9 +796,7 @@ static void bootMenuDraw(int cursor, const char *msg, int capture = -1) {
         break;
       }
       case 2: snprintf(line, sizeof(line), "Mode  : %s", modeName[config.mode]); break;
-#if PC88_CLOCK_SWITCH
       case 3: snprintf(line, sizeof(line), "Clock : %s", config.cpu8MHz ? "8MHz" : "4MHz"); break;
-#endif
       case 4: case 5: case 6:
         if (i == capture) snprintf(line, sizeof(line), "Joy B%d: PRESS A KEY...", i - 3);
         else snprintf(line, sizeof(line), "Joy B%d: %s", i - 3, pc88KeyName(joyButtonKey[i - 4]));
@@ -864,11 +839,7 @@ static void bootMenuDraw(int cursor, const char *msg, int capture = -1) {
 
 static void bootMenu() {
   auto kb = PS2Controller.keyboard();
-  const int items[] = { 0, 1, 2,
-#if PC88_CLOCK_SWITCH
-                        3,
-#endif
-                        4, 5, 6,
+  const int items[] = { 0, 1, 2, 3, 4, 5, 6,
 #if EMU_SWITCH
                         7,
 #endif
@@ -1179,36 +1150,14 @@ void cpuTask(void *) {
     prevNoWait = noWait;
     next += frameUs;
     int64_t t0 = esp_timer_get_time();
-#ifdef USE_SERIAL_DEBUG
-    uint32_t z80Clk = 0;
-#endif
-    for (int i = 0; i < PC88_LINES_PER_FRAME; i++) {
-#ifdef USE_SERIAL_DEBUG
-      uint32_t c0 = ESP.getCycleCount();
-      z80core_run(&cpu, cpuLineCycles);
-      z80Clk += ESP.getCycleCount() - c0;
-#else
-      z80core_run(&cpu, cpuLineCycles);
-#endif
-      pc88Line(i);
-      opnEmuClock += CPU_CYCLES_PER_LINE;
-      if (i == PC88_DISPLAY_LINES) frameReady = true;
-      if (pc88IrqPending() && cpu.iff1) z80core_int(&cpu, (uint8_t)pc88IrqAck());
-    }
+    pc88RunFrame(&opnEmuClock, &frameReady);
     int64_t now = esp_timer_get_time();
 #ifdef USE_SERIAL_DEBUG
-    static uint64_t zSum, rSum, dSum, lSum;
-    zSum += z80Clk; rSum += pc88ProfRender; dSum += pc88ProfDisk; lSum += pc88LinesDrawn;
-    pc88ProfRender = pc88ProfDisk = 0;
-    pc88LinesDrawn = 0;
     uint32_t us = (uint32_t)(now - t0);
     sum += us; if (us > mx) mx = us; if (us > frameUs) over++;
     if (++n == 300) {
-      Serial.printf("FRAME us: avg=%u max=%u over=%u/300 (budget=%d)  z80=%u render=%u disk=%u us/frame  lines=%u/200  cpu=%dMHz\n", sum / n, mx, over, (int)frameUs,
-                    (unsigned)(zSum / 240 / n), (unsigned)(rSum / 240 / n), (unsigned)(dSum / 240 / n), (unsigned)(lSum / n),
-                    cpuLineCycles != CPU_CYCLES_PER_LINE ? 8 : 4);
+      Serial.printf("FRAME us: avg=%u max=%u over=%u/300 (budget=%d)  cpu=%dMHz\n", sum / n, mx, over, (int)frameUs, config.cpu8MHz ? 8 : 4);
       sum = mx = over = n = 0;
-      zSum = rSum = dSum = lSum = 0;
     }
 #endif
     int64_t wait = next - now;
@@ -1272,6 +1221,8 @@ void setup() {
   }
   HEAPLOG("after VGA");
 
+  mem.diskImg = (uint8_t *)heap_caps_malloc(0x2000, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+
   const size_t RESERVE = 24 * 1024;
   const int order[4] = { 3, 0, 1, 2 };
   for (int i = 0; i < 4; i++) {
@@ -1280,9 +1231,8 @@ void setup() {
     if (heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL) >= 0x4000 + RESERVE)
       p = (uint8_t *)heap_caps_malloc(0x4000, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (!p) p = (uint8_t *)ps_malloc(0x4000);
-    mem.ram_page[pg] = p;
+    for (int k = 0; k < 4; k++) mem.ram[pg * 4 + k] = p + k * 0x1000;
   }
-  for (int i = 0; i < 3; i++) mem.gvram[i] = (uint8_t *)ps_malloc(0x4000);
   mem.tvram = (uint8_t *)heap_caps_malloc(0x1000, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
   if (!mem.tvram) mem.tvram = (uint8_t *)ps_malloc(0x1000);
   mem.subram = (uint8_t *)ps_malloc(0x4000);
@@ -1296,6 +1246,7 @@ void setup() {
   }
   mem.drives = drives;
   mem.numDrives = NUM_DRIVES;
+  mem.gvram = (uint32_t *)ps_malloc(0x10000);
   HEAPLOG("after RAM");
 
   canvas = new fabgl::Canvas(&DisplayController);
@@ -1363,8 +1314,6 @@ void setup() {
 #endif
 
   pc88Init(mem, config);
-  cpuLineCycles = config.cpu8MHz ? PC88_CYCLES_8MHZ : CPU_CYCLES_PER_LINE;
-  z80core_init(&cpu);
   Serial.printf("PC-8801 Booting... (CPU %dMHz)\n", config.cpu8MHz ? 8 : 4);
   HEAPLOG("end setup");
   xTaskCreatePinnedToCore(cpuTask, "cpuTask", 8192, NULL, 24, NULL, 0);

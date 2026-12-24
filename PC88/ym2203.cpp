@@ -661,8 +661,8 @@ void YM_FAST ym2203Generate(Ym2203Fm *fm, int32_t *out, int n, int32_t *rhythm) 
   }
 }
 
-static inline int64_t periodA(const Ym2203Timer &t) { return (int64_t)(1024 - t.na) * 12 * t.prescale; }
-static inline int64_t periodB(const Ym2203Timer &t) { return (int64_t)(256 - t.nb) * 16 * 12 * t.prescale; }
+static inline int32_t periodA(const Ym2203Timer &t) { return (int32_t)(1024 - t.na) * 12 * t.prescale; }
+static inline int32_t periodB(const Ym2203Timer &t) { return (int32_t)(256 - t.nb) * 16 * 12 * t.prescale; }
 
 void ym2203TimerReset(Ym2203Timer &t, uint32_t clock) {
   memset(&t, 0, sizeof(t));
@@ -691,17 +691,7 @@ void ym2203TimerWrite(Ym2203Timer &t, uint8_t reg, uint8_t v) {
   }
 }
 
-void ym2203TimerAdvance(Ym2203Timer &t, uint32_t us16) {
-  if (!(t.ctrl & 3)) return;
-  uint64_t ticks = (uint64_t)us16 * t.clock + t.frac;
-  int64_t clocks = (int64_t)(ticks / 16000000u);
-  t.frac = ticks % 16000000u;
-  if (t.ctrl & 1) {
-    t.cntA -= clocks;
-    while (t.cntA <= 0) { t.cntA += periodA(t); if (t.ctrl & 4) t.status |= 1; }
-  }
-  if (t.ctrl & 2) {
-    t.cntB -= clocks;
-    while (t.cntB <= 0) { t.cntB += periodB(t); if (t.ctrl & 8) t.status |= 2; }
-  }
+void ym2203TimerOver(Ym2203Timer &t, int which) {
+  if (which == 1) while (t.cntA <= 0) { t.cntA += periodA(t); if (t.ctrl & 4) t.status |= 1; }
+  else            while (t.cntB <= 0) { t.cntB += periodB(t); if (t.ctrl & 8) t.status |= 2; }
 }

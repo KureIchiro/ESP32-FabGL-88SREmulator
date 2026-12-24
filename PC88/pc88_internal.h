@@ -33,7 +33,6 @@ struct Pc88State {
   uint8_t  dip30, dip31;
   uint8_t  p30, p31, p32, p34, p35, p40, p52, p53, p70, p71;
   int      vramSel;
-  uint8_t  aluLatch[3];
   uint8_t  pal[8][3];
   uint8_t  bg[3];
   bool     palDirty;
@@ -70,12 +69,17 @@ struct Pc88State {
 };
 extern Pc88State pc88;
 
-extern uint8_t pc88GvDirty[200];
-static inline void pc88GvMark(uint16_t off) { if (off < 16000) pc88GvDirty[off / 80] = 1; }
+struct z80;
+uint8_t pc88In(struct z80 *z, uint16_t port);
+void    pc88Out(struct z80 *z, uint16_t port, uint8_t v);
+extern uint32_t pc88_gv_bits[0x4000 / 4 / 32];
+
+extern uint8_t pc88_vid_flags;
+#define PC88_VID_SET   1
+#define PC88_VID_ALL   2
 void pc88VideoReset();
 void pc88VideoFrameStart();
 void pc88RenderLine(int y);
-void pc88VideoPaletteChanged();
 uint8_t pc88CrtcRead(int port);
 void pc88CrtcWrite(int port, uint8_t v);
 uint8_t pc88DmacRead(int port);
@@ -84,6 +88,5 @@ void pc88DmacWrite(int port, uint8_t v);
 void    pc88DiskInit();
 void    pc88DiskReset();
 void    pc88DiskLine();
-void    pc88DiskDebug(char *buf, int size);
 uint8_t pc88PioRead(int port);
 void    pc88PioWrite(int port, uint8_t v);

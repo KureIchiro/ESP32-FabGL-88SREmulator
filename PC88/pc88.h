@@ -26,8 +26,8 @@
 #endif
 
 struct Pc88Memory {
-  uint8_t   *ram_page[4];
-  uint8_t   *gvram[3];
+  uint8_t   *ram[16];
+  uint32_t  *gvram;
   uint8_t   *tvram;
   uint8_t   *n88rom;
   uint8_t   *n88ext[4];
@@ -35,6 +35,7 @@ struct Pc88Memory {
   uint8_t   *kanji1;
   uint8_t   *kanji2;
   uint8_t   *diskrom;
+  uint8_t   *diskImg;
   uint8_t   *subram;
   Pc88Drive *drives;
   int        numDrives;
@@ -50,21 +51,10 @@ struct Pc88Config {
   bool cpu8MHz = false;
 };
 
-extern "C" {
-  extern uint8_t *pc88_rd_map[64];
-  extern uint8_t *pc88_wr_map[64];
-  extern uint8_t *pc88s_rd_map[16];
-  extern uint8_t *pc88s_wr_map[16];
-  uint8_t pc88In(uint16_t port);
-  void    pc88Out(uint16_t port, uint8_t v);
-}
-
 void pc88Init(const Pc88Memory &mem, const Pc88Config &cfg);
 void pc88Reset();
 
-void pc88Line(int line);
-bool    pc88IrqPending();
-uint8_t pc88IrqAck();
+void pc88RunFrame(volatile uint32_t *sndClock, volatile bool *shown);
 
 extern volatile uint8_t pc88_key[16];
 
@@ -78,5 +68,5 @@ void    pc88Speaker(uint8_t bits);
 
 int pc88LineCycle();
 
-extern uint32_t pc88ProfRender, pc88ProfDisk;
-extern uint32_t pc88LinesDrawn;
+struct z80;
+extern "C" struct z80 cpu;

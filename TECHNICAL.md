@@ -12,8 +12,13 @@
 - Text (μPD3301 CRTC + μPD8257 DMA, attributes, semigraphics, skip line), 640x200 8-colour graphics with analog palette, ALU / independent plane access.
 - YM2608 (OPNA) at ports 44h–47h as on the PC-8801FA/MA: FM 6ch (with LFO, SSG-EG and CSM voice) + SSG 3ch + rhythm (the 2608_*.WAV samples, 16-bit mono PCM; missing ones are silent) + ADPCM with 256KB RAM. Software that only knows the YM2203 sounds the same as on the mkIISR. Beeper and SING (the 1-bit speaker used by pre-SR music).
 - μPD765 FDC with D88 images (multi-image files supported). If Disk1 is a multi-disk file and Disk2 is empty, the next disk goes to Disk2 automatically.
-- Clock 8MHz: the clock switch of the PC-8801FH and later (port 6Eh); about 1.6× faster than 4MHz, like the real machine with its memory wait. The PSRAM workaround build is too slow for it.
+- Clock 8MHz: the clock switch of the PC-8801FH and later (port 6Eh); about 1.6× faster than 4MHz, like the real machine with its memory wait.
 - Audio: 32768 Hz (`SOUND_RATE` near the top of `PC88.ino`); FM, SSG, rhythm and ADPCM are mixed into the 8-bit DAC.
+
+## How it runs
+
+- Both Z80s run from IRAM with the program counter kept as a memory pointer. Memory is found through a table of 1 KB pages, which is rewritten only when the memory map changes. The disk unit's Z80 is brought up to date at the end of every line and whenever the main Z80 looks at the 8255 between them.
+- The three graphic planes are kept together, one 32-bit word per address, so the ALU works on all of them at once. Only the groups of 32 dots whose graphics, text or colours changed are drawn again.
 
 ## Not emulated
 
@@ -41,8 +46,13 @@
 - テキスト（μPD3301 CRTC ＋ μPD8257 DMA、属性、セミグラフィック、スキップライン）、640×200 8 色グラフィックとアナログパレット、ALU・独立アクセス。
 - YM2608（OPNA。PC-8801FA/MA と同じく 44h〜47h）: FM 6ch（LFO・SSG-EG・CSM 音声合成を含む）＋ SSG 3ch ＋ リズム音源（2608_*.WAV。16 ビット・モノラルの PCM。無い音は鳴らない）＋ ADPCM（RAM 256KB）。YM2203 しか知らないソフトは mkIISR と同じ音。ビープと SING（SR より前のソフトの音楽に使われた 1 ビットの音）。
 - μPD765 FDC と D88 イメージ（1 ファイルに複数枚入った D88 も可）。Disk1 に複数枚入ったファイルを選び Disk2 が空なら、次の 1 枚を自動で Disk2 に入れます。
-- Clock 8MHz: PC-8801FH 以降のクロックの切り替えスイッチ（ポート 6Eh）。実機と同じくメモリウェイトの分を差し引いて 4MHz の約 1.6 倍。PSRAM の回避策ありでは追いつきません。
+- Clock 8MHz: PC-8801FH 以降のクロックの切り替えスイッチ（ポート 6Eh）。実機と同じくメモリウェイトの分を差し引いて 4MHz の約 1.6 倍。
 - サウンド: 32768Hz（`PC88.ino` の先頭近くの `SOUND_RATE`）。FM・SSG・リズム・ADPCM を混ぜて 8bit DAC に出力します。
+
+## 動かし方
+
+- 本体とディスクユニットの Z80 は、プログラムカウンタをメモリのポインタで持ち、IRAM で実行します。メモリは 1KB ごとの表で引き、表はメモリの切り替えがあったときだけ書き換えます。ディスクユニットの Z80 は、1 ラインの終わりと、本体の Z80 が間の 8255 を読み書きするたびに、本体の時刻まで進めます。
+- グラフィックの 3 プレーンは同じ番地を 1 つの 32 ビットの語にまとめて持ち、ALU は 3 プレーンを一度に扱います。描き直すのは、グラフィック・テキスト・色のどれかが変わった 32 ドットの組だけです。
 
 ## 再現していないもの
 

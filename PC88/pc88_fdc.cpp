@@ -79,6 +79,15 @@ static uint8_t  seekSt0[4];
 static bool     resultIrq;
 static bool     tc;
 
+uint8_t pc88_fdc_irq, pc88_fdc_busy;
+static void lines() {
+  bool irq = resultIrq;
+  for (int d = 0; d < 4; d++) irq |= seekEnd[d];
+  if (nonDma && (phase == PH_READ || phase == PH_WRITE || phase == PH_FORMAT)) irq = true;
+  pc88_fdc_irq = irq;
+  pc88_fdc_busy = phase == PH_SECTOR_END || phase == PH_READ || phase == PH_WRITE;
+}
+
 static int      drv, head;
 static uint8_t  C, H, R, N, EOT, DTL;
 static bool     mt, mfm, sk, deleted;
@@ -354,6 +363,7 @@ void upd765Reset() {
   memset(rot, 0, sizeof(rot));
   memset(seekEnd, 0, sizeof(seekEnd));
   resultIrq = tc = false;
+  lines();
 }
 
 uint8_t upd765ReadStatus() {
@@ -375,12 +385,13 @@ uint8_t upd765ReadData() {
     resultIrq = false;
     uint8_t v = res[resPos++];
     if (resPos >= resLen) phase = PH_CMD;
+    lines();
     return v;
   }
   if (phase == PH_READ) {
     uint8_t v = (dataPos < dataAvail) ? dataPtr[dataPos] : 0x4E;
     xferIdleUs = 0;
-    if (++dataPos >= dataLen) sectorDone();
+    if (++dataPos >= dataLen) { sectorDone(); lines(); }
     return v;
   }
   return 0xFF;
@@ -391,16 +402,16 @@ void upd765WriteData(uint8_t v) {
     case PH_CMD:
       if (cmdLen == 0) cmdNeed = cmdLength(v);
       cmd[cmdLen++] = v;
-      if (cmdLen >= cmdNeed) { execCommand(); cmdLen = 0; }
+      if (cmdLen >= cmdNeed) { execCommand(); cmdLen = 0; lines(); }
       return;
     case PH_WRITE:
       if (dataPos < dataAvail) dataPtr[dataPos] = v;
       xferIdleUs = 0;
-      if (++dataPos >= dataLen) sectorDone();
+      if (++dataPos >= dataLen) { sectorDone(); lines(); }
       return;
     case PH_FORMAT:
       if (fmtCount < (int)sizeof(fmtBuf)) fmtBuf[fmtCount] = v;
-      if (++fmtCount >= fmtNeed) finishFormat();
+      if (++fmtCount >= fmtNeed) { finishFormat(); lines(); }
       return;
     default:
       return;
@@ -409,29 +420,24 @@ void upd765WriteData(uint8_t v) {
 
 void upd765TC() {
   tc = true;
-  if (phase == PH_SECTOR_END) { finishRW(); return; }
+  if (phase == PH_SECTOR_END) { finishRW(); lines(); return; }
   if (phase == PH_READ || phase == PH_WRITE) {
     if (phase == PH_WRITE) { Pc88Drive *d = curDrive(); if (d) d->dirty = true; }
     finishRW();
+    lines();
   }
-}
-
-bool upd765Irq() {
-  if (resultIrq) return true;
-  for (int d = 0; d < 4; d++) if (seekEnd[d]) return true;
-  if (nonDma && (phase == PH_READ || phase == PH_WRITE || phase == PH_FORMAT)) return true;
-  return false;
 }
 
 void upd765Tick(int us) {
   if (phase == PH_SECTOR_END) {
     waitUs -= us;
-    if (waitUs <= 0) nextSector(xferWrite);
+    if (waitUs <= 0) { nextSector(xferWrite); lines(); }
   } else if (nonDma && (phase == PH_READ || phase == PH_WRITE)) {
     xferIdleUs += us;
     if (xferIdleUs >= OVERRUN_US) {
       if (phase == PH_WRITE && dataPos) { Pc88Drive *d = curDrive(); if (d) d->dirty = true; }
       abnormal(0x10, 0);
+      lines();
     }
   }
 }

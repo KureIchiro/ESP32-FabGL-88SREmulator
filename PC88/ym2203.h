@@ -41,10 +41,10 @@ struct Ym2203Timer {
   uint8_t  ctrl;
   uint8_t  status;
   uint8_t  prescale;
-  int64_t  cntA, cntB;
-  uint64_t frac;
+  int32_t  cntA, cntB;
+  uint32_t frac;
 };
 void ym2203TimerReset(Ym2203Timer &t, uint32_t clock);
 void ym2203TimerWrite(Ym2203Timer &t, uint8_t reg, uint8_t val);
-void ym2203TimerAdvance(Ym2203Timer &t, uint32_t us16);
+void ym2203TimerOver(Ym2203Timer &t, int which);
 inline bool ym2203TimerIrq(const Ym2203Timer &t) { return (t.status & 3) != 0; }

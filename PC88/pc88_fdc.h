@@ -23,7 +23,8 @@ uint8_t upd765ReadStatus();
 uint8_t upd765ReadData();
 void    upd765WriteData(uint8_t v);
 void    upd765TC();
-bool    upd765Irq();
+extern "C" uint8_t pc88_fdc_irq;
+extern uint8_t pc88_fdc_busy;
 void    upd765Tick(int us);
 void    upd765Debug(char *buf, int size);
 
